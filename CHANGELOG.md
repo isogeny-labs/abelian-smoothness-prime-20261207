@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-07 — toy-scale Conjugation-NFS step
+
+`cnf_toy_inline.py` adds a toy-scale verification of the novel algorithm's
+smoothing step on a small supersingular j=1728 curve (p = 503, n = 504 =
+2^3 · 3^2 · 7). At this toy scale, n is itself 251-smooth and Pohlig–
+Hellman collapses to a 7-DLP, so the Conjugation-NFS advantage is not
+visible. The toy verifies the *structure* of the smoothness step —
+joint smoothness on (a, b) coordinate pairs in T_2 — and documents the
+expected behaviour as p grows. At cryptographic scale (256-bit), the
+novel algorithm operates on a different regime where n is not point-count
+smooth.
+
 ## 2026-12-07 — initial research artifact
 
 Released: per-class smoothness measurement at 60-bit and cryptographic
@@ -13,6 +25,7 @@ size plus the Conjugation-NFS novel algorithm.
 | `cm_cryptographic.py`      | 256-bit full per-D table (target structures reproducible) | 0.5s |
 | `cm_crypto_search.py`      | 256-bit active search at u=4 (1208 CM curves across 9 Heegner discriminants) | 2s |
 | `ALGORITHM.md`             | Formal statement of Conjugation-NFS on T_2(F_p) | n/a  |
+| `cnf_toy_inline.py`       | Toy Conjugation-NFS step (j=1728 supersingular F_503) | < 0.1s |
 | `RESULTS.md`               | Per-class smoothness analysis at 60-bit        | n/a  |
 | `cm_crypto_data.tsv`       | Raw 256-bit data: 240 curves                      | n/a  |
 | `cm_crypto_smooth.tsv`     | Smooth hits (empty; point-count smoothness fails at cryptographic scale) | n/a  |
