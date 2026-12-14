@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import math
 import multiprocessing as mp
+import os
 import random
 import time
 
@@ -61,6 +62,8 @@ def search_one_D(args):
 
 def main():
     import time
+    print("WARNING: uses the legacy capped classifier from cm_cryptographic.py;")
+    print("zero hits are provisional and are NOT evidence about smoothness.")
     print(f"Cryptographic CM curves searched at u={U} (B≈2^64 for 256-bit p):")
     print(f"  sample_per_D = {SAMPLE_PER_D}")
     print(f"  discriminants: Heegner h=1 ({len(HEEDNER)} classes)")
@@ -93,7 +96,9 @@ def main():
     print(f"overall smooth rate = {rate_overall:.4f}  vs  rho(u={U})={rho:.2e}")
 
     # Save any smooth hits
-    with open("/Users/adamburan/abelian-smoothness-prime-20261207/cm_crypto_smooth.tsv", "w") as f:
+    out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "cm_crypto_smooth.tsv")
+    with open(out_path, "w") as f:
         f.write("D p t n B\n")
         for D, _, _, hits in results:
             for p, t, n, B in hits:

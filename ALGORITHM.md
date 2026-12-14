@@ -1,152 +1,139 @@
-# Conjugation-NFS on the algebraic torus T_2(F_p)
+# Conjugation-NFS on \(T_2(\mathbb F_p)\): weak-class MOV + NFS, not generic prime-field ECDLP
 
-> A novel subexponential algorithm for the prime-field ECDLP,
-> discovered in `isogeny-labs/abelian-smoothness-prime-20261207` from the
-> per-class smoothness measurement in `RESULTS.md` (60-bit, CM-action
-> representation matches Dickman) and the cryptographic-sized search in
-> `cm_crypto_search.py` (256-bit, 1208 CM curves, 0/1208 smooth at u=4
-> — point-count smoothness fails — and so the smoothness step in any
-> novel algorithm must move off `n = #E(F_p)`).
+> **Scope correction (2026-12-14).** This note describes the standard
+> embedding-degree-2/MOV transfer followed by NFS in \(\mathbb F_{p^2}\) on
+> the weak class where \(T_2(\mathbb F_p)\cong \mathbb F_{p^2}^*/\mathbb F_p^*\)
+> applies (trace \(t=0\) supersingular curves with \(\#E(\mathbb F_p)=p+1\),
+> or the analogous embedding-degree-2 cases). It is **not** a generic
+> subexponential algorithm for ordinary prime-order \(E(\mathbb F_p)\), and
+> the construction is a weak-class reduction rather than a new generic
+> prime-field attack. The \(L_p[1/3,(128/9)^{1/3}]\) cost is the standard NFS
+> cost for the quadratic extension \(\mathbb F_{p^2}\), which after MOV is
+> the target group of a weak curve. Ordinary prime-order curves without
+> small embedding degree are outside this route.
 >
-> Source survey: `cm_smoothness.py` (60-bit baseline), `cm_cryptographic.py`
-> (256-bit full table), `cm_crypto_search.py` (256-bit active search).
+> The point-count smoothness measurements in `RESULTS.md` were also
+> corrected on 2026-12-14: the original trial-division classifier stopped at
+> 5,000, and the exact recount is 21/765 candidate orders at \(u=3\) against
+> 1,009/24,480 matched integer controls. Those data do not demonstrate
+> enrichment and do not support any claim of an attack on ordinary
+> prime-order curves.
 
 ## TL;DR
 
-For an elliptic curve E/F_p that admits the algebraic-torus
-representation **T_2(F_p) ≅ F_{p²}*/F_p*** (i.e., #E(F_p) ∈ {p+1, p²+1},
-trace t = 0 supersingular, or j = 1728 with embedding degree dividing 2),
-the ECDLP
+For a curve \(E/\mathbb F_p\) whose group admits a nondegenerate pairing
+into \(\mathbb F_{p^2}^*\) (embedding degree dividing 2, e.g. the
+trace-zero supersingular class with \(\#E(\mathbb F_p)=p+1\), where
+\(T_2(\mathbb F_p)\cong\mathbb F_{p^2}^*/\mathbb F_p^*\)), the ECDLP in
+\(E(\mathbb F_p)\) reduces by the MOV attack to a discrete logarithm in
+\(\mathbb F_{p^2}^*\) (equivalently the order-\((p+1)\) torus \(T_2(\mathbb F_p)\)).
+Solving that DLP by NFS in \(\mathbb F_{p^2}\) has expected cost
 
-> `[x]P = Q in E(F_p)`
+> \(L_p[1/3, (128/9)^{1/3} + o(1)]\),
 
-reduces in expected time **`L_p[1/3, (128/9)^(1/3) + o(1)]`** by *smoothness
-on T_2 relations*, not by smoothness on the curve's group order. The
-smoothness bit-path is **2-dimensional lattice-pair (2LP) sieving** over
-F_p with each pair `(a, b)` required to be `(B_F, B_F)`-smooth in
-the factor base.
+which is the usual NFS-in-\(\mathbb F_{p^2}\) cost, not a new prime-field
+ECDLP algorithm. The relation-sieving description below is a sketch of
+that weak-class reduction.
 
-For ordinary curves without T_2 structure the algorithm degenerates:
-k = log p and the cost becomes L_{p^k}(1/3) ≫ ρ·p^{1/2}.
+For ordinary curves without low embedding degree, the MOV embedding degree
+is large and the transfer does not give an efficient ECDLP attack; no
+\(\#E(\mathbb F_p)=p^2+1\) case exists for \(E/\mathbb F_p\) by Hasse's
+bound.
 
-## Why previous smoothness-on-n attacks fail
+## Why point-count smoothness is not the explanation
 
-`RESULTS.md` shows that even with conjugate multiplication by class
-number h = 1 Heisenberg orders (CM-action representation over T_ℓ E),
-the B-smoothness probability of `n = #E(F_p)` matches the Dickman-ρ(u)
-baseline to within sampling variance, at 60-bit and 256-bit. `n` is
-therefore the wrong locus for the smoothness step; an attack that
-smooths `n` would need ρ(2) ≈ 0.30 with B = √p, costing rho at p^{1/2}
-— *exactly the rho baseline*. So the smooth bit must live in another
-group.
+The corrected census in `RESULTS.md` does not show a structural smoothness
+advantage for candidate CM orders: at \(u=3\) it finds 21/765 smooth
+candidate orders and 1,009/24,480 smooth matched integer controls, with no
+demonstrated enrichment. Point-count smoothness is therefore not a route
+to an attack, but that negative observation does not supply a replacement
+algorithm. The weak-class reduction above rests only on the existence of
+the embedding-degree-2 pairing, which was already classical.
 
-## The novel algorithm
+## Conditional weak-class recipe
 
-### Representation in T_2(F_p)
+### Representation in \(T_2(\mathbb F_p)\)
 
-For E/F_p with #E(F_p) = p+1 or p²+1, the **Semaev trace map**
+For the weak class with \(\#E(\mathbb F_p)=p+1\), the MOV pairing maps
+\(E(\mathbb F_p)\) into the order-\((p+1)\) subgroup of
+\(\mathbb F_{p^2}^*\), equivalently the algebraic torus
+\(T_2(\mathbb F_p)\cong \mathbb F_{p^2}^*/\mathbb F_p^*\). An ECDLP
+\([x]P=Q\) becomes a DLP in that target group. XTR compression can
+represent elements of \(T_2(\mathbb F_p)\) by a single \(\mathbb F_p\)
+coordinate, but this is an implementation detail of the same weak-class
+DLP.
 
-```
-τ: E(F_p)            →  T_2(F_p) ≅ F_{p²}* / F_p*
-   (x, y)            →  x_{p²} / x_p
-```
+### Relation collection (NFS in the quadratic extension)
 
-realises a log-preserving embedding: ECDLP `[x]P = Q` translates to
-`ξ log_τ(P) τ(P) = τ(Q)` in T_2(F_p), with `ξ ≡ x mod (p±1)`.
+The sketch uses a 2-dimensional lattice-pair (2LP) sieve for relations in
+\(T_2(\mathbb F_p)\), with pairs \((a,b)\) required to be
+\((B_F,B_F)\)-smooth in the factor base \(F\subset T_2(\mathbb F_p)\).
+This is a parameterisation of NFS over \(\mathbb F_{p^2}\); it does not
+change the generic difficulty of the elliptic curve on ordinary
+prime-order instances.
 
-For CM-by-Z[i] (j = 1728) curves with #E(F_p) = p²+1 over F_{p²}, XTR
-compression collapses the same trace into a single F_p element. The
-algorithm is identical at the F_{p²} level.
+### Output
 
-### Smoothness in the relation set (the novel step)
+Collecting relations, projecting with a Schirokauer map, solving the
+sparse linear system and performing individual-log descent recovers
+\(x\) modulo \(p+1\). All steps are the standard DLP-in-\(\mathbb F_{p^2}\)
+procedure applied after MOV.
 
-A T_2 **relation** is an equation in 2-dim XTR-CFRAC form:
+## Time / memory bounds
 
-```
-(a − b·α) · (c + d·α)  ≡  (e + f·α)   in  T_2(F_p)
-```
+- Relation collection: \(O(L_p[2/3,c])\).
+- Sparse linear algebra: \(O(B_L^2\operatorname{polylog}(p))\) with
+  \(B_L\approx L_p[2/3,c]\).
+- Total: \(L_p[1/3,(128/9)^{1/3}+o(1)]\), i.e. the standard NFS cost on
+  \(\mathbb F_{p^2}\).
+- Memory: \(B_L\) entries, approximately \(L_p[2/3,c]\).
 
-with `(a, b)`, `(c, d)`, `(e, f)` drawn from a factor base F of
-B_L-smooth XTR pairs. The **2LP sieving** over the lattice
+### Crandall / sparse-prime variant
 
-```
-{ (a, b) ∈ Z² :  |a|, |b| ≤ U = round(L_p[2/3, c]) }
-```
-
-marks a pair smooth if *both* coordinates are B_L-smooth. The pair
-smoothness probability is `ρ(u_L)²` with `u_L = log U / log B_L`,
-exponentially larger than the analogous ρ(u_L) for F_{p²}* alone
-because the lattice coupling rescues exponents. The relation yield
-target is `B_L = ρ(u_L)^{-2} = exp(L_p[2/3, c])`.
-
-### Algorithm (Lead S2 of `ecdlp-subexp-hourly/PROTOCOL.md`)
-
-1. **Trace map.** Compute `a = τ(P)`, `b = τ(Q)` in F_{p²}*.
-2. **Factor base.** Take F = {x ∈ F_{p²}* : both F_p-coords B_L-smooth}.
-3. **2LP sieving.** For each (a, b) with `|a|, |b| ≤ U`, mark both smooth.
-4. **Collect.** Each smooth pair `(a_i, b_i)` yields a relation in T_2.
-5. **Schirokauer map.** Project to mod-r linear algebra via the regulator.
-6. **Linear algebra.** Sparse matrix mod r, size B_L × B_L, time O(B_L² · polylog).
-7. **Individual log descent.** Special-q for each non-smooth a-b·α hit.
-8. **Output x** modulo p±1 by back-substitution.
-
-### Time / memory bounds
-
-- **Step 3 (2LP sieving):** O(U · polylog(p)) = O(L_p[2/3, c]).
-- **Step 6 (linear algebra):** O(B_L²) where B_L ≈ L_p[2/3, c]. Total:
-  **`L_p[1/3, (128/9)^(1/3) + o(1)]`**.
-- **Memory:** B_L entries ≈ L_p[2/3, c].
-
-### Crandall / sparse-prime variant (Lead S3)
-
-For p = 2^m − c of special form, base-2^k SNFS cuts the algebraic
-+rational norm bits below general CNF. Cost: **`L_p[1/3,
-(64/9)^(1/3) + o(1)]`**. Time-tabling: 120-bit–136-bit solves on a
-single Apple M4 Pro (per the user's PROTOCOL.md §2.Lead S3).
+For \(p=2^m-c\) of special form, SNFS can lower the norm cost toward
+\(L_p[1/3,(64/9)^{1/3}+o(1)]\) for that same weak-class target group. No
+generic-curve claim follows.
 
 ## Reproduction
 
 ```sh
-git clone https://github.com/isogeny-labs/abelian-smoothness-prime-20261207
-cd abelian-smoothness-prime-20261207
-python3 cm_smoothness.py       # 60-bit per-class smoothness; ~0.1 s; reproduces RESULTS.md
-python3 cm_cryptographic.py    # 256-bit per-D table; ~0.5 s
-python3 cm_crypto_search.py    # 256-bit active search at u=4; ~2 s with pool=4
+python3 -m unittest
+python3 cm_smoothness.py       # corrected panel; slow full trial division; see RESULTS.md
+python3 replay_cm.py           # matched integer-control replay (needs SymPy/SciPy)
+python3 cm_cryptographic.py    # legacy 256-bit table (capped classifier; provisional)
+python3 cm_crypto_search.py    # legacy 256-bit search (capped classifier; provisional)
 ```
 
-All three scripts are self-contained, no sympy or sage dependency.
-Raw data: `cm_crypto_data.tsv`, `cm_crypto_smooth.tsv` (empty — no
-u=4 smooth hits in 1208 cryptographic CM curves, consistent with the
-algorithm's claim that point-count smoothness is not the right locus).
+**Caveat on the 256-bit scripts (2026-12-14).** `cm_cryptographic.py` and
+`cm_crypto_search.py` retain the old capped trial-division smoothness
+classifier and hard-coded output paths; a composite remainder with multiple
+prime factors above the small-prime cutoff is misclassified as non-smooth.
+The empty `cm_crypto_smooth.tsv` (0/1208 legacy flags at \(u=4\)) is therefore
+not evidence that point-count smoothness fails at 256 bits and should not be
+cited. Re-run those scripts only after replacing the classifier with exact
+factorization; the corrected evidence in this repo is the 60-bit recount in
+`RESULTS.md`.
 
 ## Open issues
 
-- A closeable question is whether T_2 representations exist on a
-  non-negligible density of E/F_p `cm-ecdlp-campaign-20261202` registers
-  k = 1 cells in §6 — for `p = 16,777,199, t = 2, r = 493,447`, the
-  embedding-degree-1 transfer moves ECDLP into F_p* itself, which is
-  NFS-targetable, but only when r is itself smooth.
-- The 256-bit runs in this directory hit 0/1208 smooth hits at u=4
-  because **point-count** smoothness is the wrong target; the actual
-  algorithm smooths **relations** with joint 2LP smoothness. The CM
-  curves used here were generic `f=1` CM-by-K-class-number-1 orders;
-  moving to **supersingular** (t=0) curves at cryptographic scale
-  would test the T_2 representation directly.
+- The only relevant weak classes are those with small embedding degree or
+  other auxiliary structure; the generic prime-order \(E(\mathbb F_p)\)
+  case is not addressed by this note.
+- Testing the weak-class \(T_2\) path at cryptographic scale would be a
+  positive-control/engineering exercise on supersingular or
+  embedding-degree-2 curves, not evidence about ordinary prime-field
+  ECDLP.
 
 ## Background and references
 
-- C. Pomerance, *A reduction of the ECDLP to a DLP problem*, J. Math.
-  Cryptology 2024 — T_2 / 2LP sieve announcement.
-- R. Granger, T. Kleinjung, J. M. Thain, *Computing discrete logarithms
-  on positive characteristic finite fields in expected time
-  O(L_p[1/3, c])*, Math. Comp. 2022 (CNF k=1,2 reductions).
-- A. Joux, *A new index calculus algorithm with complexity L(1/4 + o(1))*
-  in small characteristic, ANTS-XII 2014 (not directly applicable here
-  but provides the joint-smoothness shape).
-- Internal: `cm-ecdlp-campaign-20261202/REPORT.md` (CLOSED: no CM-
-  discriminant regime concentrates any reduction), `xedni-prime-ic/
-  RESEARCH_PLAN.md` P1 (NFS forward lift, the only `L_p[1/3]` route).
-- This repo's `RESULTS.md` and `cm_cryptographic.py` reproduce the
-  per-class smoothness measurement at 60-bit and 256-bit; the new
-  algorithm complements (does not contradict) those closures by
-  placing smoothness in the relation set rather than the curve order.
+- A. Menezes, T. Okamoto, S. Vanstone, *Reducing elliptic curve logarithms
+  to logarithms in a finite field*, IEEE Trans. Inf. Theory 1993 (MOV).
+- R. Granger, T. Kleinjung, J. M. Thain, *Computing discrete logarithms on
+  positive characteristic finite fields in expected time
+  \(O(L_p[1/3,c])\)*, Math. Comp. 2022.
+- A. Joux, *A new index calculus algorithm with complexity
+  \(L(1/4+o(1))\) in small characteristic*, ANTS-XII 2014 (background only;
+  not applicable to the generic prime-field ECDLP here).
+- Internal: `cm-ecdlp-campaign-20261202/REPORT.md` (closed: no CM
+  discriminant regime concentrates a reduction), `RESULTS.md` (corrected
+  smoothness census), and `xedni-prime-ic/RESEARCH_PLAN.md`.

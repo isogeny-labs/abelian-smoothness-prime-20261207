@@ -29,6 +29,8 @@ smoothness and would be a concrete structural advantage to record.
 from __future__ import annotations
 
 import math
+from functools import lru_cache
+from itertools import chain
 import os
 import random
 import sys
@@ -230,46 +232,39 @@ def trace_candidates(D_f: int, f: int, pmax: int, n_per: int = 200,
 # ---------------------------------------------------------------------------
 
 
+@lru_cache(maxsize=1)
+def _trial_primes() -> list[int]:
+    # Cover the 60-bit trace panel and the 64-bit uniform comparison.
+    return sieve(1 << 22)
+
+
 def smooth_factors(n: int, B: int) -> list[int]:
-    """Largest prime factor ≤ B; [n] if n is a single B-smooth number."""
+    """Prime factors with multiplicity if B-smooth, otherwise the legacy [n]."""
     if n <= 1:
         return []
-    out = []
-    rem = n
-    for q in _SMALL_PRIMES:
-        if q > B or q * q > rem:
+    original = n
+    factors = []
+    primes = _SMALL_PRIMES if B <= 5000 else _trial_primes()
+    # The fallback handles larger bounds without allocating a sieve of size B.
+    # Above the sieve, composites cannot divide a fully stripped remainder.
+    for q in chain(primes, range((1 << 22) + 1, B + 1, 2)):
+        if q > B or q * q > n:
             break
-        while rem % q == 0:
-            out.append(q)
-            rem //= q
-    if rem == 1:
-        return out
-    if rem <= B:
-        out.append(rem)
-        return sorted(out)
-    # rough cap-of-n check: rem > B (we did not break out exactly)
-    # We need to ensure: if rem has a factor > B, rem itself is usually > B.
-    # Returning what we have plus `rem` if rem > B would double-count. Instead
-    # return [n] if not fully split.
-    return [n]  # caller will detect failure by length == 1 and n itself
+        while n % q == 0:
+            factors.append(q)
+            n //= q
+    if n > B:
+        return [original]
+    if n > 1:
+        factors.append(n)
+    return factors
 
 
 def is_B_smooth(n: int, B: int) -> bool:
-    if n <= B:
-        # Single-prime smooth: prime n ≤ B
-        return miller_rabin(n) or n == 1
-    rem = n
-    for q in _SMALL_PRIMES:
-        if q > B:
-            return False
-        while rem % q == 0:
-            rem //= q
-        if rem == 1:
-            return True
-    # Last chance: is rem itself a prime or prime power ≤ B?
-    if rem <= B and (miller_rabin(rem) or rem == 1):
-        return True
-    return False
+    """Return whether every prime factor of a positive integer is at most B."""
+    if n <= 0 or B < 1:
+        return False
+    return n <= B or smooth_factors(n, B)[-1] <= B
 
 
 # ---------------------------------------------------------------------------
