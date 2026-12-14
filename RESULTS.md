@@ -16,7 +16,7 @@ The independent replay factors each order and draws 32 uniform integers per samp
 
 Run `python3 -m unittest` for the standard-library regression tests and `python3 cm_smoothness.py` for the corrected original panel. Its separate 10,000-draw comparison uses 64-bit inputs and rounds to 0.046 at u = 3. For the matched comparison run `python3 replay_cm.py` with SymPy 1.14 and SciPy 1.17, assertions enabled. This writes matched.csv and controls.csv in the working directory.
 
-See `ALGORITHM.md` for the scope correction on the torus route: the valid case is the embedding-degree-2/supersingular MOV weak class followed by NFS in \(\mathbb F_{p^2}\), not a generic prime-field ECDLP algorithm, and no point-count smoothness advantage is demonstrated here.
+See `ALGORITHM.md` for the scope correction on the torus route: the valid case is the embedding-degree-2/supersingular MOV weak class followed by NFS in \(\mathbb F_{p^2}\), not a generic prime-field ECDLP algorithm, and no point-count smoothness advantage is demonstrated here. The legacy 256-bit scripts (`cm_cryptographic.py`, `cm_crypto_search.py`) still use the capped classifier and their empty smooth-hit file is provisional, not evidence; see the caveat in `ALGORITHM.md`.
 
 ## Historical report · superseded numerical results
 

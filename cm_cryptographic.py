@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import math
 import multiprocessing as mp
+import os
 import random
 import sys
 import time
@@ -72,6 +73,13 @@ def rho_ref(u: float) -> float:
 
 
 def is_B_smooth(n: int, B: int) -> bool:
+    """Legacy capped classifier, retained for provenance only.
+
+    It cannot certify B-smoothness for 256-bit n with B ~ 2^64: a composite
+    remainder with several factors above the small-prime cutoff is classified
+    non-smooth. Do not cite its 0/1208 output as smoothness evidence; see
+    ALGORITHM.md.
+    """
     if n <= 1:
         return False
     if n <= B:
@@ -155,6 +163,7 @@ def main():
 
     HEEDNER = [-3, -4, -7, -8, -11, -19, -43, -67, -163]
 
+    print("WARNING: legacy capped smoothness classifier; output is provisional and not exact.")
     print(f"Cryptographic CM smoothness measure:")
     print(f"  pmax_bits = {pmax_bits}")
     print(f"  target curves per D = {target_per_D}")
@@ -218,7 +227,9 @@ def main():
                 B = max(2, round(int(p) ** (1.0 / u)))
                 flags.append("1" if is_B_smooth(n, B) else "0")
             out_lines.append(f"{D},{p:x},{t},{n:x}," + ",".join(flags))
-    with open("/Users/adamburan/abelian-smoothness-prime-20261207/cm_crypto_data.tsv", "w") as f:
+    out_path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "cm_crypto_data.tsv")
+    with open(out_path, "w") as f:
         f.write("\n".join(out_lines) + "\n")
     print()
     print(f"raw data -> cm_crypto_data.tsv ({len(all_curves) + len(uniform_curves)} rows)")

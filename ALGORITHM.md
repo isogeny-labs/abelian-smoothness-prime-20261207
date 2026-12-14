@@ -100,14 +100,19 @@ generic-curve claim follows.
 python3 -m unittest
 python3 cm_smoothness.py       # corrected panel; slow full trial division; see RESULTS.md
 python3 replay_cm.py           # matched integer-control replay (needs SymPy/SciPy)
-python3 cm_cryptographic.py    # 256-bit per-D table
-python3 cm_crypto_search.py    # 256-bit active search at u=4
+python3 cm_cryptographic.py    # legacy 256-bit table (capped classifier; provisional)
+python3 cm_crypto_search.py    # legacy 256-bit search (capped classifier; provisional)
 ```
 
-`cm_crypto_smooth.tsv` is empty: no \(u=4\) smooth hits were found in the
-1,208 sampled cryptographic-size CM curves. This is consistent with the
-expected absence of point-count smoothness, and tells us nothing about
-the general ECDLP.
+**Caveat on the 256-bit scripts (2026-12-14).** `cm_cryptographic.py` and
+`cm_crypto_search.py` retain the old capped trial-division smoothness
+classifier and hard-coded output paths; a composite remainder with multiple
+prime factors above the small-prime cutoff is misclassified as non-smooth.
+The empty `cm_crypto_smooth.tsv` (0/1208 legacy flags at \(u=4\)) is therefore
+not evidence that point-count smoothness fails at 256 bits and should not be
+cited. Re-run those scripts only after replacing the classifier with exact
+factorization; the corrected evidence in this repo is the 60-bit recount in
+`RESULTS.md`.
 
 ## Open issues
 
