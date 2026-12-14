@@ -1,5 +1,23 @@
 # Smoothness measurements for candidate CM curve orders
 
+## Correction · December 14, 2026
+
+The original smoothness test stopped trial division at 5,000 and misclassified some composite remainders. For example, both factors of 5003 × 5009 are at most 5009. The updated test continues through the required divisors. The earlier tables and per-class interpretations below are retained for provenance and superseded by this correction.
+
+The fixed seed produces 765 candidate orders from traces. Only 244 sampled primes have exactly 60 bits. The sampler does not certify endomorphism rings or count points on constructed curves.
+
+| u | Original hits | Corrected hits | Matched integer controls |
+|---|---:|---:|---:|
+| 3 | 5/765 | 21/765 | 1009/24480 |
+| 4 | 1/765 | 1/765 | 108/24480 |
+| 6, 8, 12 each | 0/765 | 0/765 | 0/24480 |
+
+The independent replay factors each order and draws 32 uniform integers per sampled Hasse interval. Under exchangeability within each interval, conditioning on its total hits gives a probability of hits divided by 33 for the CM label. Convolving those probabilities yields one-sided enrichment probabilities of 0.981 and 0.965 at u = 3 and 4. These data do not demonstrate enrichment, agreement in each class, or an asymptotic result. The controls are integers. Their distribution need not match that of elliptic curve orders.
+
+Run `python3 -m unittest` for the standard-library regression tests and `python3 cm_smoothness.py` for the corrected original panel. Its separate 10,000-draw comparison uses 64-bit inputs and rounds to 0.046 at u = 3. For the matched comparison run `python3 replay_cm.py` with SymPy 1.14 and SciPy 1.17, assertions enabled. This writes matched.csv and controls.csv in the working directory.
+
+## Historical report · superseded numerical results
+
 **Date:** 2026-12-07 · **Workspace:** `abelian-smoothness-prime-20261207/` ·
 **Script:** `cm_smoothness.py` (765 candidate orders, 36–60-bit field parameters)
 
