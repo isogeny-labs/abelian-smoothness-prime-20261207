@@ -94,10 +94,102 @@ For \(p=2^m-c\) of special form, SNFS can lower the norm cost toward
 \(L_p[1/3,(64/9)^{1/3}+o(1)]\) for that same weak-class target group. No
 generic-curve claim follows.
 
+## Special \(p+1\) weak-field scanner and complete PH control
+
+`pplus1_scan.py` screens pseudo-Mersenne parameters for Cunningham forms
+\(2^e(2^N-1)\) and perfect-power differences \(2^e(A^m-a^m)\). It factors the
+resulting algebraic components independently, verifies every reconstructed
+integer factorization, and searches all nine class-number-one CM discriminants
+for an inert trace-zero model. Direct integer factorization is available through
+the optional `python-flint` backend; algebraic detection, CM selection, and all
+unit tests also run without it. A polynomial-only \(f(x)+1\) screen is not
+sufficient: the P-224 and secp256k1 polynomials are irreducible while their
+evaluated integers still give useful PH bounds.
+
+The generated weak-field table below uses the multiplicity-aware estimate
+\(W_{\mathrm{PH}}\approx\sum_i e_i\sqrt{\ell_i}\). Every displayed prime field,
+factor, and product was independently rechecked. Each curve is
+\(E:y^2=x^3+x\) with \(p\equiv3\pmod4\), hence \(\#E(\mathbb F_p)=p+1\).
+
+| \(n\) | \(c\) | Algebraic form of \(p+1\) | Generic Pollard | Full PH estimate |
+|---:|---:|---|---:|---:|
+| 137 | 33 | \(2^5(2^{132}-1)\) | \(2^{68.5}\) | **\(2^{11.85}\)** |
+| 218 | 257 | \(2^8(2^{210}-1)\) | \(2^{109}\) | **\(2^{11.89}\)** |
+| 275 | 129 | \(2^7(2^{268}-1)\) | \(2^{137.5}\) | **\(2^{22.67}\)** |
+| 342 | 65 | \(2^6(2^{336}-1)\) | \(2^{171}\) | **\(2^{25.25}\)** |
+| 444 | 17 | \(2^4(2^{440}-1)\) | \(2^{222}\) | **\(2^{25.75}\)** |
+| 475 | 129 | \(2^7(2^{468}-1)\) | \(2^{237.5}\) | **\(2^{36.10}\)** |
+
+These are alternative weak curves over generated or existing fields, not
+attacks on the standardized curves. A large prime \(r>2\sqrt p\) dividing both
+\(\#E(\mathbb F_p)\) and \(p+1\) forces trace zero; otherwise the \(p+1\)
+factorization does not reduce the large-subgroup ECDLP.
+
+`pplus1_ph.py` turns the 218-bit instance into a complete break rather than a
+complexity estimate. It finds a full-order generator at \(x=5\), projects to
+all 21 prime-power components, applies BSGS and CRT, and recovers the planted
+secret `123456789012345678901234567890`. The run uses 3,824 baby-table slots
+and completes in about 0.4 seconds in the reference environment.
+
+`pplus1_deferred_certificates.json` records complete products and prime factors
+for all 22 initially deferred cases. The final case
+\(p=2^{492}-129\) has \(p+1=2^7(2^{485}-1)\). Algebraic splitting isolated the
+384-bit composite \(\Phi_{485}(2)\), which was then factored into four primes.
+Its largest prime factor is
+\[
+9171512050413471978823535677986962353938006401,
+\]
+and the full multiplicity-aware PH estimate is \(2^{76.34}\), versus generic
+\(2^{246}\). Thus no deferred case remains open.
+
+## Direct cyclotomic Chebyshev–Semaev symmetry fails before elimination
+
+For a cyclotomic divisor \(N=\Phi_k(X)\mid p+1\), the torus map
+\(\sigma(z)=z^X\) preserves the membership equations \(C_N(u)=1\). This alone
+does not make a Chebyshev–Semaev relation system invariant: \(\sigma\) must
+also preserve the curve factor base and the Semaev polynomial with the target
+fixed. The standard-library regression `test_torus_semaev.py` supplies explicit
+small-field counterexamples.
+
+Over \(\mathbb F_{1291}\), with \(E:y^2=x^3+x+1\) and
+\(N=17=\Phi_4(4)\), the points
+\(P=(50,1013)\), \(Q=(233,640)\), and \(S=(1161,1253)\) satisfy
+\(P+Q+S=R=(4,533)\). Their \(x\)-coordinates satisfy \(C_{17}(u)=1\) and the
+degree-four Semaev resultant at \(x_R=4\) vanishes. Under \(\sigma=C_4\),
+
+\[
+(50,233,1161)\mapsto(227,520,133),
+\]
+
+but \(227\notin x(E(\mathbb F_{1291}))\), and the mapped Semaev resultant is
+\(375\ne0\). Thus failure occurs in the original relation system, before any
+XL, resultant-elimination, or sparse-linear-algebra stage.
+
+Eight targets admitting actual three-summand decompositions were tested per
+system. Resultant-only degenerate branches were excluded with a polynomial-GCD
+common-root test.
+
+| System | Nondegenerate \(S_4\) images failing | Actual decompositions failing |
+|---|---:|---:|
+| \(k=4\), \(p=1291\), \(N=17\), \(X=4\) | 64/64 | 62/62 |
+| Generic control, same field and curve, \(N=19\) | 36/36 | 36/36 |
+| \(k=3\), \(p=1021\), \(N=73\), \(X=8\) | 156/302 | 210/236 |
+| \(k=7\), \(p=257\), \(N=43\), \(X=4\) | 362/362 | 362/362 |
+
+This closes only direct coordinatewise \(\sigma\)-closure. A compatible curve
+endomorphism or a redesigned, explicitly equivariant relation construction
+would require a separate argument. These experiments do not alter the
+weak-class MOV/NFS scope above and supply no attack on ordinary curves.
+
 ## Reproduction
 
 ```sh
 python3 -m unittest
+python3 -m unittest test_torus_semaev.py  # focused nonclosure regression
+python3 -m unittest test_pplus1.py        # scanner, certificates, and full PH control
+python3 pplus1_ph.py                     # complete 218-bit recovery
+python3 pplus1_scan.py --named           # optional python-flint factorization backend
+python3 pplus1_scan.py --case 218 257 --no-factor
 python3 cm_smoothness.py       # corrected panel; slow full trial division; see RESULTS.md
 python3 replay_cm.py           # matched integer-control replay (needs SymPy/SciPy)
 python3 cm_cryptographic.py    # legacy 256-bit table (capped classifier; provisional)
