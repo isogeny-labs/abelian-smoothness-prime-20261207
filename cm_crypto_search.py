@@ -32,22 +32,28 @@ def search_one_D(args):
     pmin = 1 << (pmax_bits - 1)
     bound = 2 * int(math.isqrt(pmax))
     D_abs = abs(D)
+    max_attempts = sample_cap * 50  # ~50 candidates per prime
+    r8 = D_abs & 7
+    if r8 not in (0, 3, 4) and pmin > 2:
+        return (D, max_attempts, [], [])
+    if r8 == 3:
+        t_mask, t_req = 1, 1
+    elif r8 == 0:
+        t_mask, t_req = 3, 2
+    else:
+        t_mask, t_req = 3, 0
 
-    # Strategy: t must satisfy (t^2 + D_abs) % 4 == 0.
-    # For D_abs ≡ 0 mod 4: t even. For D_abs ≡ 3 mod 4: t odd.
-    # Compute a "shift" t0 such that t0^2 ≡ -D_abs (mod 4).
-    # In practice: just iterate random t and filter.
     found_primes = []
     smooth_hits = []  # (p, t, n, B)
     attempts = 0
-    max_attempts = sample_cap * 50  # ~50 candidates per prime
+    randrange = rng.randrange
+    lo = bound // 4
     while attempts < max_attempts and len(found_primes) < sample_cap:
         attempts += 1
-        t = rng.randrange(bound // 4, bound)  # sample spread
-        num = t * t + D_abs
-        if num % 4 != 0:
+        t = randrange(lo, bound)  # sample spread
+        if (t & t_mask) != t_req:
             continue
-        p = num // 4
+        p = (t * t + D_abs) >> 2
         if p < pmin or p > pmax:
             continue
         if miller_rabin(p):

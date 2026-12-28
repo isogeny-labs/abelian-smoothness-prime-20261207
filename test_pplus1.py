@@ -2,8 +2,21 @@ import json
 import math
 import unittest
 
-from pplus1_certificates import CERTIFICATES, EXPECTED_LOG_WORK
-from pplus1_ph import FACTORS218, P218, recover_planted_secret
+from pplus1_certificates import (
+    CERTIFICATES,
+    EXPECTED_LOG_WORK,
+    lucas_v_mod,
+    verify_pplus1_lucas_certificate,
+)
+from pplus1_ph import (
+    FACTORS218,
+    P218,
+    add as ec_add,
+    bsgs as ec_bsgs,
+    curve_point,
+    multiply as ec_mul,
+    recover_planted_secret,
+)
 from pplus1_scan import (
     NAMED_FIELDS,
     algebraic_form,
@@ -78,6 +91,56 @@ class PPlus1ScannerTest(unittest.TestCase):
         self.assertEqual(recovered, 123456789012345678901234567890)
         self.assertEqual(baby_slots, 3824)
         self.assertEqual(P218.bit_length(), 218)
+
+    def test_lucas_n_plus_1_primality_certificates_and_ladder(self):
+        # Composition identity V_{a*b}(P, 1) == V_a(V_b(P, 1), 1) mod p
+        p_test = P218
+        self.assertEqual(lucas_v_mod(5, 0, p_test), 2)
+        self.assertEqual(lucas_v_mod(5, 1, p_test), 5)
+        self.assertEqual(
+            lucas_v_mod(7, 19 * 23, p_test),
+            lucas_v_mod(lucas_v_mod(7, 19, p_test), 23, p_test),
+        )
+        # Deterministic (N+1) Lucas primality certificates on all 6 highlighted fields
+        for (n, c), factors in CERTIFICATES.items():
+            with self.subTest(n=n, c=c):
+                self.assertTrue(verify_pplus1_lucas_certificate(2**n - c, factors))
+
+        # Deterministic (N+1) Lucas primality certificates on all 22 deferred fields
+        with open("pplus1_deferred_certificates.json") as handle:
+            certificates = json.load(handle)
+        for key, cert in certificates.items():
+            n, c = cert["n"], cert["c"]
+            p = 2**n - c
+            if probable_prime(p):
+                with self.subTest(deferred=key):
+                    self.assertTrue(
+                        verify_pplus1_lucas_certificate(p, cert["factors"])
+                    )
+
+        # Negative soundness controls: composite N and wrong factorization must fail
+        # 323 = 17 * 19, 323 + 1 = 324 = 2^2 * 3^4
+        self.assertFalse(verify_pplus1_lucas_certificate(323, {2: 2, 3: 4}))
+        self.assertFalse(verify_pplus1_lucas_certificate(P218, {2: 10}))
+
+    def test_ec_exceptional_branches_and_bsgs_boundaries(self):
+        # 2-torsion point (0, 0) on y^2 = x^3 + x over P218
+        two_torsion = (0, 0)
+        self.assertIsNone(ec_add(two_torsion, two_torsion, P218))
+        self.assertIsNone(ec_mul(2, two_torsion, P218))
+        self.assertEqual(ec_mul(3, two_torsion, P218), two_torsion)
+        self.assertIsNone(ec_mul(0, two_torsion, P218))
+        self.assertIsNone(ec_mul(17, None, P218))
+
+        g = curve_point(5, P218)
+        self.assertIsNotNone(g)
+        neg_g = (g[0], (-g[1]) % P218)
+        self.assertIsNone(ec_add(g, neg_g, P218))
+        # Subgroup of order 11 BSGS boundary values x in {0, 1, 10}
+        g11 = ec_mul((P218 + 1) // 11, g, P218)
+        self.assertEqual(ec_bsgs(g11, None, 11, P218), 0)
+        self.assertEqual(ec_bsgs(g11, g11, 11, P218), 1)
+        self.assertEqual(ec_bsgs(g11, ec_mul(10, g11, P218), 11, P218), 10)
 
 
 if __name__ == "__main__":

@@ -23,29 +23,72 @@ import time
 from collections import defaultdict
 from dataclasses import dataclass
 
+from _native_accel import BIG_MAX, NATIVE, U64_MAX
+
+
+_CRYPTO_SMALL_ODD = (
+    3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53,
+    59, 61, 67, 71, 73, 79, 83, 89, 97, 101,
+)
+_CRYPTO_SMALL_SET = frozenset((2,) + _CRYPTO_SMALL_ODD)
+_CRYPTO_ODD_PRIMORIAL_101 = math.prod(_CRYPTO_SMALL_ODD)
+_SINCLAIR_U64 = (2, 325, 9375, 28178, 450775, 9780504, 1795265022)
+
 
 def miller_rabin(n: int, witnesses: int = 8, seed: int = 0xCAFE) -> bool:
     """Deterministic for n < 3.3e24 and prob-error ~ 4^(-witnesses) for larger."""
     if n < 2:
         return False
-    small = [p for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47) if n % p == 0]
-    if n in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47):
-        return True
-    if small and small[0] != n:
+    if not (n & 1):
+        return n == 2
+    if n <= 101:
+        return n in _CRYPTO_SMALL_SET
+    if NATIVE is not None:
+        if n <= U64_MAX and witnesses >= 7:
+            return NATIVE.is_prime_u64(n)
+        if n <= BIG_MAX and seed == 0xCAFE and witnesses <= 16:
+            return NATIVE.miller_rabin_big(n, max(witnesses, 12))
+    if math.gcd(n, _CRYPTO_ODD_PRIMORIAL_101) != 1:
         return False
-    d, s = n - 1, 0
-    while d % 2 == 0:
-        d //= 2
-        s += 1
+    if n < 103 * 103:
+        return True
+    nm1 = n - 1
+    s = (nm1 & -nm1).bit_length() - 1
+    d = nm1 >> s
+    if n < (1 << 64) and witnesses >= 7:
+        for a in _SINCLAIR_U64:
+            if a >= n:
+                a %= n
+                if a == 0:
+                    continue
+            x = pow(a, d, n)
+            if x == 1 or x == nm1:
+                continue
+            for _ in range(s - 1):
+                x = (x * x) % n
+                if x == nm1:
+                    break
+            else:
+                return False
+        return True
+    # Fast base-2 screen rejects >99.999% of composites before seeding Mersenne Twister
+    x2 = pow(2, d, n)
+    if x2 != 1 and x2 != nm1:
+        for _ in range(s - 1):
+            x2 = (x2 * x2) % n
+            if x2 == nm1:
+                break
+        else:
+            return False
     rng = random.Random(seed ^ n)
     for _ in range(witnesses):
-        a = rng.randrange(2, n - 1)
+        a = rng.randrange(2, nm1)
         x = pow(a, d, n)
-        if x == 1 or x == n - 1:
+        if x == 1 or x == nm1:
             continue
         for _ in range(s - 1):
-            x = x * x % n
-            if x == n - 1:
+            x = (x * x) % n
+            if x == nm1:
                 break
         else:
             return False
@@ -84,20 +127,28 @@ def is_B_smooth(n: int, B: int) -> bool:
         return False
     if n <= B:
         return miller_rabin(n) or n == 1
+    if B < 2:
+        return False
     rem = n
-    # small-prime sieve up to B; cap at 4096 for speed (B up to ~2^64)
-    SMALL_P = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37, 41, 43, 47, 53,
-               59, 61, 67, 71, 73, 79, 83, 89, 97, 101]  # extended for variety
-    for q in SMALL_P:
-        if q > B:
-            return False
-        while rem % q == 0:
-            rem //= q
+    if not (rem & 1):
+        rem >>= (rem & -rem).bit_length() - 1
         if rem == 1:
             return True
-    # Now: iterate further up to B
-    # Cheap Miller-Rabin trial at every odd q: O(B/log B * 1ms) — too slow at B=2^64
-    # Instead: do Miller-Rabin on rem (if rem <= B and prime, smooth; else unsmooth)
+    if B >= 101:
+        g = math.gcd(rem, _CRYPTO_ODD_PRIMORIAL_101)
+        while g > 1:
+            rem //= g
+            if rem == 1:
+                return True
+            g = math.gcd(rem, g)
+    else:
+        for q in _CRYPTO_SMALL_ODD:
+            if q > B:
+                return False
+            while rem % q == 0:
+                rem //= q
+            if rem == 1:
+                return True
     if rem <= B and miller_rabin(rem):
         return True
     return False
@@ -121,21 +172,29 @@ def gen_curves_for_D(args):
     pmin = 1 << (pmax_bits - 1)
     bound = 2 * int(math.isqrt(pmax))
     D_abs = abs(D)
-    # Need 4 | (t^2 + D_abs). Since D_abs ≡ 0 or 1 mod 4 (= -3: 3; -4: 4; -7: 7; ...),
-    # choose t ≡ t0 (mod 2) accordingly. Simpler: pick t with t^2 ≡ -D_abs (mod 4).
-    # If |D| ≡ 3 mod 8 (the common case), then t must be odd, and (t^2 - 1)/4 ≡ 0 (mod 2).
+    max_attempts = target_count * 10000  # bail far before this
+    r8 = D_abs & 7
+    # Mod-8 feasibility for odd prime p > 2 with 4*p = t^2 + D_abs:
+    if r8 not in (0, 3, 4) and pmin > 2:
+        return (D, [])
+    if r8 == 3:
+        t_mask, t_req = 1, 1
+    elif r8 == 0:
+        t_mask, t_req = 3, 2
+    else:
+        t_mask, t_req = 3, 0
     found = []
     attempt = 0
     seen_p = set()
-    max_attempts = target_count * 10000  # bail far before this
+    randrange = rng.randrange
+    lo = bound // 2
     while len(found) < target_count and attempt < max_attempts:
         attempt += 1
         # Sample t in [bound/2, bound] (positive half); -t gives same p
-        t = rng.randrange(bound // 2, bound)
-        num = t * t + D_abs
-        if num % 4 != 0:
+        t = randrange(lo, bound)
+        if (t & t_mask) != t_req:
             continue
-        p = num // 4
+        p = (t * t + D_abs) >> 2
         if p < pmin or p > pmax or p in seen_p:
             continue
         if miller_rabin(p):
@@ -202,15 +261,16 @@ def main():
     print("Uniform random baseline (1024 256-bit primes, t uniform in Hasse):")
     rng = random.Random(0xDEADBEEF)
     uniform_curves = []
+    seen = set()
     while len(uniform_curves) < 1024:
         p = rng.randrange(1 << 255, 1 << 256)
-        seen = {c[0] for c in uniform_curves}
         if p in seen:
             continue
         bound = 2 * int(math.isqrt(p))
         t = rng.randrange(0, bound)
         n = p + 1 - t
         if n > 4:
+            seen.add(p)
             uniform_curves.append((p, t, n))
             if len(uniform_curves) >= 1024:
                 break

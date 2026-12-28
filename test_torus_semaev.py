@@ -17,11 +17,17 @@ redesigned, explicitly equivariant relation construction.
 from dataclasses import dataclass
 import unittest
 
+from _native_accel import NATIVE, U64_MAX
+
 
 def square_table(p):
-    table = {}
-    for y in range(p):
-        table.setdefault(y * y % p, []).append(y)
+    table = {0: [0]}
+    for y in range(1, (p - 1) // 2 + 1):
+        sq = (y * y) % p
+        table.setdefault(sq, []).extend((y, p - y))
+    if not (p & 1) and p > 1:
+        half = p // 2
+        table.setdefault((half * half) % p, []).append(half)
     return table
 
 
@@ -58,17 +64,29 @@ def add(P, Q, p, a):
 
 
 def chebyshev_table(n, p):
-    """Return [C_n(u) mod p for u in F_p]."""
+    """Return [C_n(u) mod p for u in F_p] via binary Chebyshev/Lucas ladder."""
     if n == 0:
-        return [1] * p
-    previous = [1] * p
-    current = list(range(p))
-    for _ in range(2, n + 1):
-        previous, current = current, [
-            (2 * u * cur - prev) % p
-            for u, prev, cur in zip(range(p), previous, current)
-        ]
-    return current
+        return [1 % p] * p
+    if n == 1:
+        return list(range(p))
+    if NATIVE is not None and 0 <= n <= U64_MAX and 0 < p < (1 << 32):
+        return NATIVE.chebyshev_table(n, p)
+    out = [0] * p
+    half = p // 2
+    odd_n = bool(n & 1)
+    top_bit = n.bit_length() - 2
+    for u in range(half + 1):
+        v0 = u
+        v1 = (2 * u * u - 1) % p
+        for bit in range(top_bit, -1, -1):
+            if (n >> bit) & 1:
+                v0, v1 = (2 * v0 * v1 - u) % p, (2 * v1 * v1 - 1) % p
+            else:
+                v0, v1 = (2 * v0 * v0 - 1) % p, (2 * v0 * v1 - u) % p
+        out[u] = v0
+        if u > 0:
+            out[p - u] = (p - v0) if (odd_n and v0 != 0) else v0
+    return out
 
 
 def multiplicative_order(a, n):
@@ -171,17 +189,88 @@ def run_case(case, points, x_coordinates):
     assert len(points) + 1 == case.expected.group_order
     assert multiplicative_order(x, n) == case.order
 
+    if NATIVE is not None and p < (1 << 32):
+        res = NATIVE.torus_semaev_case(p, n, x)
+        (
+            grp_order,
+            fb_size,
+            actual,
+            actual_bad,
+            regular,
+            regular_bad,
+            has_w,
+            wt_x,
+            wt_y,
+            wu,
+            wv,
+            ww,
+            msu,
+            msv,
+            msw,
+            mres,
+        ) = res
+        assert grp_order == case.expected.group_order
+        assert fb_size == case.expected.factor_base_size
+        observed = (actual, actual_bad, regular, regular_bad)
+        expected = (
+            case.expected.actual,
+            case.expected.actual_bad,
+            case.expected.regular,
+            case.expected.regular_bad,
+        )
+        assert observed == expected, (case.label, observed, expected)
+        assert regular_bad > 0 and actual_bad > 0
+        return (
+            ((wt_x, wt_y), (wu, wv, ww), (msu, msv, msw), mres) if has_w else None
+        )
+
     membership = chebyshev_table(n, p)
     sigma = chebyshev_table(x, p)
     torus = [u for u in range(p) if membership[u] == 1]
-    factor_base = [u for u in torus if u in x_coordinates]
-    assert len(factor_base) == case.expected.factor_base_size
+    factor_base_set = {u for u in torus if u in x_coordinates}
+    assert len(factor_base_set) == case.expected.factor_base_size
     assert len({sigma[u] for u in torus}) == len(torus)
 
-    pair_coefficients = {
-        (u, v): s3_quadratic(u, v, p, a, b) for u in torus for v in torus
-    }
-    factor_points = [point for point in points if point[0] in factor_base]
+    # Precompute O(p) modular inverse and square root tables for F_p[Z] indexing
+    inv = [0] * p
+    inv[1] = 1
+    for i in range(2, p):
+        inv[i] = (p - (p // i)) * inv[p % i] % p
+    squares = square_table(p)
+
+    def classify_quad(q):
+        a2, a1, a0 = q
+        if a2 == 0:
+            if a1 == 0:
+                return ("zero", ()) if a0 == 0 else ("const", ())
+            return ("roots", (((p - a0) * inv[a1]) % p,))
+        disc = (a1 * a1 - 4 * a2 * a0) % p
+        sqrts = squares.get(disc)
+        if not sqrts:
+            ia2 = inv[a2]
+            return ("irred", ((a1 * ia2) % p, (a0 * ia2) % p))
+        i2a2 = inv[(2 * a2) % p]
+        r1 = ((-a1 + sqrts[0]) * i2a2) % p
+        if len(sqrts) == 1:
+            return ("roots", (r1,))
+        r2 = ((-a1 + sqrts[1]) * i2a2) % p
+        return ("roots", (r1,) if r1 == r2 else (min(r1, r2), max(r1, r2)))
+
+    pair_coefficients = {}
+    pairs_by_root = [[] for _ in range(p)]
+    pairs_by_irred = {}
+    for u in torus:
+        for v in torus:
+            f = s3_quadratic(u, v, p, a, b)
+            pair_coefficients[u, v] = f
+            kind, payload = classify_quad(f)
+            if kind == "roots":
+                for r in payload:
+                    pairs_by_root[r].append((u, v))
+            elif kind == "irred":
+                pairs_by_irred.setdefault(payload, []).append((u, v))
+
+    factor_points = [point for point in points if point[0] in factor_base_set]
     relations = {}
     for P in factor_points:
         for Q in factor_points:
@@ -202,32 +291,39 @@ def run_case(case, points, x_coordinates):
         target_x = target[0]
         for triple in relations[target]:
             image = tuple(sigma[u] for u in triple)
-            bad = any(u not in factor_base for u in image)
+            bad = any(u not in factor_base_set for u in image)
             if not bad:
                 f = pair_coefficients[image[0], image[1]]
                 g = s3_quadratic(image[2], target_x, p, a, b)
                 bad = resultant2(f, g, p) != 0 or not common_root(f, g, p)
             actual_bad += bad
 
-        for u in torus:
-            for v in torus:
-                f = pair_coefficients[u, v]
-                mapped_f = pair_coefficients[sigma[u], sigma[v]]
-                for w in torus:
-                    g = s3_quadratic(w, target_x, p, a, b)
-                    if resultant2(f, g, p) == 0 and common_root(f, g, p):
-                        regular += 1
-                        mapped_g = s3_quadratic(sigma[w], target_x, p, a, b)
-                        mapped_resultant = resultant2(mapped_f, mapped_g, p)
-                        bad = mapped_resultant != 0 or not common_root(mapped_f, mapped_g, p)
-                        regular_bad += bad
-                        if bad and first_counterexample is None:
-                            first_counterexample = (
-                                target,
-                                (u, v, w),
-                                (sigma[u], sigma[v], sigma[w]),
-                                mapped_resultant,
-                            )
+        matched = set()
+        for w in torus:
+            g = s3_quadratic(w, target_x, p, a, b)
+            kind, payload = classify_quad(g)
+            if kind == "roots":
+                for r in payload:
+                    for u, v in pairs_by_root[r]:
+                        matched.add((u, v, w))
+            elif kind == "irred":
+                for u, v in pairs_by_irred.get(payload, ()):
+                    matched.add((u, v, w))
+
+        for u, v, w in sorted(matched):
+            regular += 1
+            mapped_f = pair_coefficients[sigma[u], sigma[v]]
+            mapped_g = s3_quadratic(sigma[w], target_x, p, a, b)
+            mapped_resultant = resultant2(mapped_f, mapped_g, p)
+            bad = mapped_resultant != 0 or not common_root(mapped_f, mapped_g, p)
+            regular_bad += bad
+            if bad and first_counterexample is None:
+                first_counterexample = (
+                    target,
+                    (u, v, w),
+                    (sigma[u], sigma[v], sigma[w]),
+                    mapped_resultant,
+                )
 
     observed = (actual, actual_bad, regular, regular_bad)
     expected = (
@@ -295,6 +391,36 @@ class TorusSemaevNonclosureTest(unittest.TestCase):
                 points, x_coordinates = curve_points(case.p, 1, 1, squares)
                 witness = run_case(case, points, x_coordinates)
                 self.assertIsNotNone(witness)
+
+    def test_chebyshev_ladder_and_rust_python_equivalence(self):
+        p = 257
+        for n in (0, 1, 2, 3, 4, 17, 43, 73):
+            if n == 0:
+                ref = [1] * p
+            else:
+                prev, cur = [1] * p, list(range(p))
+                for _ in range(2, n + 1):
+                    prev, cur = cur, [
+                        (2 * u * c - pr) % p for u, pr, c in zip(range(p), prev, cur)
+                    ]
+                ref = cur
+            self.assertEqual(chebyshev_table(n, p), ref)
+
+        global NATIVE
+        saved = NATIVE
+        if saved is None:
+            return
+        try:
+            for case in CASES:
+                squares = square_table(case.p)
+                points, x_coords = curve_points(case.p, 1, 1, squares)
+                NATIVE = saved
+                w_rust = run_case(case, points, x_coords)
+                NATIVE = None
+                w_py = run_case(case, points, x_coords)
+                self.assertEqual(w_rust, w_py)
+        finally:
+            NATIVE = saved
 
 
 if __name__ == "__main__":

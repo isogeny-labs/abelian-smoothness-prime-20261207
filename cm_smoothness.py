@@ -28,6 +28,7 @@ smoothness and would be a concrete structural advantage to record.
 
 from __future__ import annotations
 
+from bisect import bisect_left, bisect_right
 import math
 from functools import lru_cache
 from itertools import chain
@@ -37,6 +38,8 @@ import sys
 import time
 from collections import defaultdict
 from dataclasses import dataclass
+
+from _native_accel import NATIVE, U64_MAX
 
 
 # ---------------------------------------------------------------------------
@@ -51,73 +54,151 @@ class Discriminant:
     label: str
 
 
-# Sieve of Eratosthenes up to N
+# Sieve of Eratosthenes up to N (odd-only bytearray strided slice assignment)
 def sieve(N: int) -> list[int]:
-    s = [True] * (N + 1)
-    s[0] = s[1] = False
-    for i in range(2, int(math.isqrt(N)) + 1):
+    if N < 2:
+        return []
+    if N == 2:
+        return [2]
+    half = (N - 1) >> 1
+    s = bytearray(b"\x01") * (half + 1)
+    s[0] = 0
+    limit = (math.isqrt(N) - 1) >> 1
+    for i in range(1, limit + 1):
         if s[i]:
-            for j in range(i * i, N + 1, i):
-                s[j] = False
-    return [i for i, b in enumerate(s) if b]
+            p = (i << 1) + 1
+            start = (p * p - 1) >> 1
+            s[start::p] = bytes((half - start) // p + 1)
+    return [2] + [(i << 1) + 1 for i, b in enumerate(s) if b]
 
 
 _SMALL_PRIMES = sieve(5000)
+_SMALL_PRIME_SET = frozenset(_SMALL_PRIMES)
+_ODD_SMALL_PRIMES = tuple(_SMALL_PRIMES[1:])
+
+
+def _build_odd_primorial_table(max_b: int, odd_primes: tuple[int, ...]) -> tuple[int, ...]:
+    table = [1] * (max_b + 1)
+    acc = 1
+    idx = 0
+    n_primes = len(odd_primes)
+    for b in range(3, max_b + 1):
+        if idx < n_primes and odd_primes[idx] == b:
+            acc *= b
+            idx += 1
+        table[b] = acc
+    return tuple(table)
+
+
+def _build_product_tree(primes_slice: tuple[int, ...]):
+    n = len(primes_slice)
+    if n == 1:
+        return (primes_slice[0], None, None)
+    mid = n >> 1
+    left = _build_product_tree(primes_slice[:mid])
+    right = _build_product_tree(primes_slice[mid:])
+    return (left[0] * right[0], left, right)
+
+
+def _extract_tree_primes(node, g: int, out: list[int]) -> None:
+    prod, left, right = node
+    if left is None:
+        out.append(prod)
+        return
+    gl = math.gcd(g, left[0])
+    if gl > 1:
+        _extract_tree_primes(left, gl, out)
+    gr = g // gl
+    if gr > 1:
+        _extract_tree_primes(right, gr, out)
+
+
+_ODD_PRIMORIAL_AT = _build_odd_primorial_table(5000, _ODD_SMALL_PRIMES)
+_ODD_PRIMORIAL_5000 = _ODD_PRIMORIAL_AT[5000]
+_MR_WHEEL_251 = _ODD_PRIMORIAL_AT[251]
+_ODD_PRIME_TREE = _build_product_tree(_ODD_SMALL_PRIMES)
+
+# Medium prime chunks covering (5000, 65536] (4 chunks for minimal bigint-GCD overhead):
+# 65537^4 = 18_447_870_795_907_694_593 > 2^64.
+_PRIMES_65K = tuple(sieve(65536)[len(_SMALL_PRIMES):])
+_CHUNK_SIZE_65K = (len(_PRIMES_65K) + 3) // 4
+_CHUNKS_65K: tuple[tuple[int, int, int, tuple[int, ...]], ...] = tuple(
+    (
+        chunk[0],
+        chunk[-1],
+        math.prod(chunk),
+        chunk,
+    )
+    for chunk in (
+        _PRIMES_65K[i : i + _CHUNK_SIZE_65K]
+        for i in range(0, len(_PRIMES_65K), _CHUNK_SIZE_65K)
+    )
+)
+_P65K_NEXT = 65_537
+_P65K_SQ = _P65K_NEXT * _P65K_NEXT          # 4_295_098_369
+_P65K_CUBE = _P65K_SQ * _P65K_NEXT          # 281_487_861_809_153
+_P65K_FOURTH = _P65K_SQ * _P65K_SQ          # 18_447_870_795_907_694_593 (> 2^64)
+
+# Sorenson & Webster (2015) deterministic 12-prime bound (> 2^78)
+_DET_MR_LIMIT = 318_665_857_834_031_151_167_461
+_SINCLAIR_U64_BASES = (2, 325, 9375, 28178, 450775, 9780504, 1795265022)
+_FIRST_12_PRIMES = (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)
 
 
 def primes(a: int, b: int) -> list[int]:
-    """Primes in [a, b]. Slow path for small ranges."""
-    out = []
-    for q in _SMALL_PRIMES:
-        if a <= q <= b:
-            out.append(q)
-    return out
+    """Primes in [a, b]. Fast binary-search slice over precomputed small primes."""
+    if a > b or b < 2:
+        return []
+    lo = bisect_left(_SMALL_PRIMES, a)
+    hi = bisect_right(_SMALL_PRIMES, b)
+    return _SMALL_PRIMES[lo:hi]
 
 
 def kronecker(a: int, b: int) -> int:
-    """Kronecker symbol chi_b(a) for negative discriminant b."""
+    """Kronecker symbol (a/b), supporting negative discriminants and general integers."""
+    if b == 0:
+        return 1 if abs(a) == 1 else 0
     if b == -1:
-        return 1 if a >= 0 else -1 if a % 2 else 1
+        return -1 if a < 0 else 1
+    if b == 1:
+        return 1
     if b == -2:
-        # chi_{-2}(a) = 0 if a even, +1 if a mod 8 in {1, 7}, -1 if in {3, 5}
-        if a % 2 == 0:
+        if not (a & 1):
             return 0
-        m = a % 8
-        return 1 if m in (1, 7) else -1
-    # |b| > 2: factor into Kronecker of odd part and 2^k part
-    if b % 2 == 0:
-        # b = 2^k * m; chi_b(a) = chi_2(a)^k * chi_m(a)
-        # chi_2(a) = 0 if a even, 1 if a mod 8 in {1,7}, -1 if in {3,5}
-        if a % 2 == 0:
+        sign = -1 if a < 0 else 1
+        return sign if (a & 7) in (1, 7) else -sign
+    sign = 1
+    if b < 0:
+        b = -b
+        if a < 0:
+            sign = -1
+    if not (b & 1):
+        if not (a & 1):
             return 0
-        m = a % 8
-        chi2 = 1 if m in (1, 7) else -1
-        # chi_m(a) for odd m
-        odd = b
-        k = 0
-        while odd % 2 == 0:
-            odd //= 2
-            k += 1
-        chi_m = _jacobi(a % odd, odd) if odd > 1 and odd > 0 else 1
-        return (chi2 ** k) * chi_m
-    return _jacobi(a % b, b)
+        tz = (b & -b).bit_length() - 1
+        b >>= tz
+        if (tz & 1) and ((a & 7) in (3, 5)):
+            sign = -sign
+    if b == 1:
+        return sign
+    return sign * _jacobi(a % b, b)
 
 
 def _jacobi(a: int, n: int) -> int:
-    if n <= 0 or n % 2 == 0:
+    if n <= 0 or not (n & 1):
         raise ValueError("Jacobi symbol requires n>0 odd")
-    a = a % n
+    a %= n
     result = 1
-    while a != 0:
-        while a % 2 == 0:
-            a //= 2
-            r = n % 8
-            if r in (3, 5):
+    while a:
+        if not (a & 1):
+            tz = (a & -a).bit_length() - 1
+            a >>= tz
+            if (tz & 1) and ((n & 7) in (3, 5)):
                 result = -result
         a, n = n, a
-        if a % 4 == 3 and n % 4 == 3:
+        if (a & 3) == 3 and (n & 3) == 3:
             result = -result
-        a = a % n
+        a %= n
     return result if n == 1 else 0
 
 
@@ -177,31 +258,160 @@ CM_CLASSES: list[Discriminant] = [
 # ---------------------------------------------------------------------------
 
 
-def miller_rabin(n: int, witnesses: int = 12, seed: int = 0xC0FFEE) -> bool:
-    if n < 2:
-        return False
-    for p in (2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37):
-        if n == p:
-            return True
-        if n % p == 0:
-            return False
-    d, s = n - 1, 0
-    while d % 2 == 0:
-        d //= 2
-        s += 1
-    rng = random.Random(seed ^ n)
-    for _ in range(witnesses):
-        a = rng.randrange(2, n - 1)
+def _mr_check_bases(n: int, d: int, s: int, bases: tuple[int, ...]) -> bool:
+    nm1 = n - 1
+    for a in bases:
+        if a >= n:
+            a %= n
+            if a == 0:
+                continue
         x = pow(a, d, n)
-        if x == 1 or x == n - 1:
+        if x == 1 or x == nm1:
             continue
         for _ in range(s - 1):
-            x = x * x % n
-            if x == n - 1:
+            x = (x * x) % n
+            if x == nm1:
                 break
         else:
             return False
     return True
+
+
+def is_prime_exact(n: int) -> bool:
+    """Exact deterministic primality test for n < 3.18e23 (> 2^78), strong MR above."""
+    if n < 2:
+        return False
+    if NATIVE is not None and n <= U64_MAX:
+        return NATIVE.is_prime_u64(n)
+    if not (n & 1):
+        return n == 2
+    if n <= 4999:
+        return n in _SMALL_PRIME_SET
+    if math.gcd(n, _MR_WHEEL_251) != 1:
+        return False
+    if n < 66_049:  # 257^2: no prime divisor <= 251 means prime
+        return True
+    nm1 = n - 1
+    s = (nm1 & -nm1).bit_length() - 1
+    d = nm1 >> s
+    if n < 1_373_653:
+        return _mr_check_bases(n, d, s, (2, 3))
+    if n < 25_326_001:
+        return _mr_check_bases(n, d, s, (2, 3, 5))
+    if n < 3_215_031_751:
+        return _mr_check_bases(n, d, s, (2, 3, 5, 7))
+    if n < 2_152_302_898_747:
+        return _mr_check_bases(n, d, s, (2, 3, 5, 7, 11))
+    if n < 341_550_071_728_321:
+        return _mr_check_bases(n, d, s, (2, 3, 5, 7, 11, 13, 17))
+    if n < (1 << 64):
+        return _mr_check_bases(n, d, s, _SINCLAIR_U64_BASES)
+    return _mr_check_bases(n, d, s, _FIRST_12_PRIMES)
+
+
+def miller_rabin(n: int, witnesses: int = 12, seed: int = 0xC0FFEE) -> bool:
+    if n < 2:
+        return False
+    if not (n & 1):
+        return n == 2
+    if n <= 4999:
+        return n in _SMALL_PRIME_SET
+    if (witnesses >= 7 and n < (1 << 64)) or (witnesses >= 12 and n < _DET_MR_LIMIT):
+        return is_prime_exact(n)
+    if math.gcd(n, _MR_WHEEL_251) != 1:
+        return False
+    if n < 66_049:
+        return True
+    nm1 = n - 1
+    s = (nm1 & -nm1).bit_length() - 1
+    d = nm1 >> s
+    if not _mr_check_bases(n, d, s, (2,)):
+        return False
+    rng = random.Random(seed ^ n)
+    for _ in range(witnesses):
+        a = rng.randrange(2, nm1)
+        x = pow(a, d, n)
+        if x == 1 or x == nm1:
+            continue
+        for _ in range(s - 1):
+            x = (x * x) % n
+            if x == nm1:
+                break
+        else:
+            return False
+    return True
+
+
+def _sqrt_mod_prime(a: int, p: int) -> int | None:
+    """Tonelli-Shanks modular square root of a mod odd prime p."""
+    a %= p
+    if a == 0:
+        return 0
+    if pow(a, (p - 1) >> 1, p) != 1:
+        return None
+    if (p & 3) == 3:
+        return pow(a, (p + 1) >> 2, p)
+    if (p & 7) == 5:
+        v = pow(2 * a, (p - 5) >> 3, p)
+        i = (2 * a * v * v) % p
+        return (a * v * (i - 1)) % p
+    q = p - 1
+    s = (q & -q).bit_length() - 1
+    q >>= s
+    z = 2
+    while pow(z, (p - 1) >> 1, p) == 1:
+        z += 1
+    m = s
+    c = pow(z, q, p)
+    t = pow(a, q, p)
+    r = pow(a, (q + 1) >> 1, p)
+    while t != 1:
+        i = 1
+        tt = (t * t) % p
+        while tt != 1:
+            tt = (tt * tt) % p
+            i += 1
+        b = pow(c, 1 << (m - i - 1), p)
+        m = i
+        c = (b * b) % p
+        t = (t * c) % p
+        r = (r * b) % p
+    return r
+
+
+def cornacchia_cm_norm(D_abs: int, p: int) -> tuple[int, int] | None:
+    """Solve 4*p = t^2 + D_abs * v^2 in positive integers (t, v) via Cornacchia."""
+    if p < 2 or D_abs <= 0 or D_abs >= 4 * p:
+        return None
+    if NATIVE is not None and p <= U64_MAX and D_abs <= U64_MAX:
+        return NATIVE.cornacchia_cm_norm_u64(D_abs, p)
+    if (D_abs & 3) not in (0, 3):
+        return None
+    if p == 2:
+        rem = 8 - D_abs
+        if rem > 0:
+            t = math.isqrt(rem)
+            if t * t == rem:
+                return (t, 1)
+        return None
+    r = _sqrt_mod_prime(-D_abs, p)
+    if r is None:
+        return None
+    if (r & 1) != (D_abs & 1):
+        r = p - r
+    a = 2 * p
+    b = r
+    limit = math.isqrt(4 * p)
+    while b > limit:
+        a, b = b, a % b
+    rem = 4 * p - b * b
+    if rem <= 0 or rem % D_abs != 0:
+        return None
+    v2 = rem // D_abs
+    v = math.isqrt(v2)
+    if v * v != v2:
+        return None
+    return (b, v)
 
 
 def trace_candidates(D_f: int, f: int, pmax: int, n_per: int = 200,
@@ -211,43 +421,266 @@ def trace_candidates(D_f: int, f: int, pmax: int, n_per: int = 200,
         rng = random.Random(0xDEADBEEF)
     bound = int(2 * math.isqrt(pmax))
     D_abs = abs(D_f) * f * f
+    randrange = rng.randrange
+    lo, hi = -bound, bound + 1
+    r8 = D_abs & 7
+    # Mod-8 feasibility for odd prime p >= 5 with 4*p = t^2 + D_abs:
+    # r8 in {1,2,5,6} -> 4 never divides t^2 + D_abs;
+    # r8 == 7         -> 4 | (t^2 + D_abs) forces 8 | (t^2 + D_abs), so p is always even.
+    if r8 not in (0, 3, 4):
+        for _ in range(n_per):
+            randrange(lo, hi)
+        return []
+    if r8 == 3:
+        t_mask, t_req = 1, 1
+    elif r8 == 0:
+        t_mask, t_req = 3, 2
+    else:  # r8 == 4
+        t_mask, t_req = 3, 0
     out: list[tuple[int, int]] = []
     seen_p: set[int] = set()
     for _ in range(n_per):
-        t = rng.randrange(-bound, bound + 1)
-        num = t * t + D_abs
-        if num % 4 != 0:
+        t = randrange(lo, hi)
+        if (t & t_mask) != t_req:
             continue
-        p = num // 4
+        p = (t * t + D_abs) >> 2
         if p < 5 or p in seen_p:
             continue
-        if miller_rabin(p):
+        if is_prime_exact(p):
             seen_p.add(p)
             out.append((t, p))
     return out
 
 
 # ---------------------------------------------------------------------------
-# Smoothness check
+# Smoothness check and exact factorization
 # ---------------------------------------------------------------------------
 
 
 @lru_cache(maxsize=1)
 def _trial_primes() -> list[int]:
-    # Cover the 60-bit trace panel and the 64-bit uniform comparison.
+    # Fallback sieve for integers >= _DET_MR_LIMIT (~3.18e23).
     return sieve(1 << 22)
+
+
+def _brent_rho(n: int) -> int:
+    """Deterministic Brent-Pollard rho factor split for odd composite n >= 25_030_009."""
+    r = math.isqrt(n)
+    if r * r == n:
+        return r
+    gcd = math.gcd
+    for c in range(1, 256):
+        y = 2
+        m = 128
+        g = 1
+        q = 1
+        r_step = 1
+        x = 2
+        ys = 2
+        while g == 1:
+            x = y
+            rem_adv = r_step
+            while rem_adv >= 4:
+                y = (y * y + c) % n
+                y = (y * y + c) % n
+                y = (y * y + c) % n
+                y = (y * y + c) % n
+                rem_adv -= 4
+            while rem_adv:
+                y = (y * y + c) % n
+                rem_adv -= 1
+            k = 0
+            while k < r_step and g == 1:
+                ys = y
+                limit = m if m < (r_step - k) else (r_step - k)
+                blocks = limit >> 2
+                for _ in range(blocks):
+                    y1 = (y * y + c) % n
+                    y2 = (y1 * y1 + c) % n
+                    y3 = (y2 * y2 + c) % n
+                    y = (y3 * y3 + c) % n
+                    d01 = ((x - y1) * (x - y2)) % n
+                    d23 = ((x - y3) * (x - y)) % n
+                    q = (q * ((d01 * d23) % n)) % n
+                for _ in range(limit & 3):
+                    y = (y * y + c) % n
+                    q = (q * (x - y)) % n
+                g = gcd(q, n)
+                k += m
+            r_step <<= 1
+        if g == n:
+            g = 1
+            while g == 1:
+                ys = (ys * ys + c) % n
+                g = gcd(x - ys, n)
+        if 1 < g < n:
+            return g
+    for d in range(5003, r + 1, 2):
+        if n % d == 0:
+            return d
+    return n
+
+
+def _factor_large_rec(m: int, fac: dict[int, int]) -> None:
+    if m < 25_030_009 or is_prime_exact(m):
+        fac[m] = fac.get(m, 0) + 1
+        return
+    d = _brent_rho(m)
+    _factor_large_rec(d, fac)
+    _factor_large_rec(m // d, fac)
+
+
+def factor_exact(n: int) -> dict[int, int]:
+    """Exact prime factorization {prime: multiplicity} for 1 <= n < 3.18e23."""
+    if n <= 1:
+        return {}
+    if NATIVE is not None and n <= U64_MAX:
+        return NATIVE.factor_u64(n)
+    if n >= _DET_MR_LIMIT:
+        raise ValueError("factor_exact deterministic bound exceeded")
+    fac: dict[int, int] = {}
+    if not (n & 1):
+        tz = (n & -n).bit_length() - 1
+        fac[2] = tz
+        n >>= tz
+    if n == 1:
+        return fac
+    g = math.gcd(n, _ODD_PRIMORIAL_5000)
+    if g > 1:
+        small_ps: list[int] = []
+        _extract_tree_primes(_ODD_PRIME_TREE, g, small_ps)
+        for q in small_ps:
+            n //= q
+            e = 1
+            while n % q == 0:
+                n //= q
+                e += 1
+            fac[q] = e
+        if n == 1:
+            return fac
+    _factor_large_rec(n, fac)
+    return fac
+
+
+def _factor_smooth_brent(m: int, B: int, out: list[int]) -> bool:
+    if m < 25_030_009 or is_prime_exact(m):
+        if m > B:
+            return False
+        out.append(m)
+        return True
+    d = _brent_rho(m)
+    q = m // d
+    a, b = (d, q) if d >= q else (q, d)
+    return _factor_smooth_brent(a, B, out) and _factor_smooth_brent(b, B, out)
+
+
+def _icbrt(n: int) -> int:
+    """Exact floor(n**(1/3)) for n >= 0."""
+    if n < 8:
+        return 0 if n == 0 else 1
+    x = int(n ** (1.0 / 3.0))
+    if x < 1:
+        x = 1
+    while (x + 1) * (x + 1) * (x + 1) <= n:
+        x += 1
+    while x * x * x > n:
+        x -= 1
+    return x
+
+
+def _check_smooth_brent(m: int, B: int) -> bool:
+    if m <= B:
+        return True
+    if m < 25_030_009 or is_prime_exact(m):
+        return False
+    d = _brent_rho(m)
+    q = m // d
+    a, b = (d, q) if d >= q else (q, d)
+    return _check_smooth_brent(a, B) and _check_smooth_brent(b, B)
+
+
+def _check_smooth_65k(m: int, B: int, known_composite: bool = False) -> bool:
+    """Exact smoothness check when every prime factor of m is >= 65_537 and B > 65_536."""
+    if m <= B:
+        return True
+    if m < _P65K_SQ:
+        return False
+    if m < _P65K_FOURTH:
+        B2 = B * B
+        if m > B2:
+            B3 = B2 * B
+            if m > B3 or m < _P65K_CUBE:
+                return False
+            lo = (m + B2 - 1) // B2
+            if lo < _P65K_NEXT:
+                lo = _P65K_NEXT
+            hi = _icbrt(m)
+            if lo > hi:
+                return False
+            if hi - lo <= 512 and hi < _P65K_SQ:
+                for q1 in range(lo | 1, hi + 1, 2):
+                    if m % q1 == 0:
+                        return _check_smooth_65k(m // q1, B)
+                return False
+    if not known_composite and is_prime_exact(m):
+        return False
+    d = _brent_rho(m)
+    q = m // d
+    a, b = (d, q) if d >= q else (q, d)
+    return _check_smooth_65k(a, B) and _check_smooth_65k(b, B)
 
 
 def smooth_factors(n: int, B: int) -> list[int]:
     """Prime factors with multiplicity if B-smooth, otherwise the legacy [n]."""
     if n <= 1:
         return []
+    if B < 2:
+        return [n]
+    if NATIVE is not None and n <= U64_MAX:
+        b_clamped = B if B <= U64_MAX else U64_MAX
+        return NATIVE.smooth_factors_u64(n, b_clamped)
     original = n
-    factors = []
-    primes = _SMALL_PRIMES if B <= 5000 else _trial_primes()
-    # The fallback handles larger bounds without allocating a sieve of size B.
-    # Above the sieve, composites cannot divide a fully stripped remainder.
-    for q in chain(primes, range((1 << 22) + 1, B + 1, 2)):
+    factors: list[int] = []
+    if not (n & 1):
+        tz = (n & -n).bit_length() - 1
+        factors.extend([2] * tz)
+        n >>= tz
+        if n == 1:
+            return factors
+    if B < 3:
+        return [original]
+
+    primorial = _ODD_PRIMORIAL_AT[B] if B <= 5000 else _ODD_PRIMORIAL_5000
+    g = math.gcd(n, primorial)
+    if g > 1:
+        small_ps: list[int] = []
+        _extract_tree_primes(_ODD_PRIME_TREE, g, small_ps)
+        for q in small_ps:
+            n //= q
+            factors.append(q)
+            while n % q == 0:
+                n //= q
+                factors.append(q)
+        if n == 1:
+            return factors
+
+    if B <= 5000:
+        return [original]
+    if n < 25_030_009:
+        if n <= B:
+            factors.append(n)
+            return factors
+        return [original]
+    if n < _DET_MR_LIMIT:
+        tail: list[int] = []
+        if not _factor_smooth_brent(n, B, tail):
+            return [original]
+        tail.sort()
+        factors.extend(tail)
+        return factors
+
+    # Exact fallback for integers >= _DET_MR_LIMIT (~3.18e23)
+    for q in chain(_trial_primes()[669:], range((1 << 22) + 1, B + 1, 2)):
         if q > B or q * q > n:
             break
         while n % q == 0:
@@ -264,7 +697,72 @@ def is_B_smooth(n: int, B: int) -> bool:
     """Return whether every prime factor of a positive integer is at most B."""
     if n <= 0 or B < 1:
         return False
-    return n <= B or smooth_factors(n, B)[-1] <= B
+    if n <= B:
+        return True
+    if NATIVE is not None and n <= U64_MAX:
+        return NATIVE.is_b_smooth_u64(n, B)
+    if not (n & 1):
+        if B < 2:
+            return False
+        n >>= (n & -n).bit_length() - 1
+        if n <= B:
+            return True
+    if B < 3:
+        return False
+    if B <= 5000:
+        g = math.gcd(n, _ODD_PRIMORIAL_AT[B])
+        while g > 1:
+            n //= g
+            if n <= B:
+                return True
+            g = math.gcd(n, g)
+        return False
+    g = math.gcd(n, _ODD_PRIMORIAL_5000)
+    while g > 1:
+        n //= g
+        if n <= B:
+            return True
+        g = math.gcd(n, g)
+    if n < 25_030_009:
+        return False
+    # Check primality BEFORE scanning 5003..65536 chunks: >55% of surviving cofactors
+    # are prime (> B), and composites fail base-2 MR in a single modular pow.
+    if n < _DET_MR_LIMIT and is_prime_exact(n):
+        return False
+    stripped_65k = False
+    for min_p, max_p, chunk_prod, chunk_primes in _CHUNKS_65K:
+        if min_p > B:
+            return False
+        if min_p * min_p > n:
+            return n <= B
+        if max_p <= B:
+            g = math.gcd(n, chunk_prod)
+            if g > 1:
+                stripped_65k = True
+                while g > 1:
+                    n //= g
+                    if n <= B:
+                        return True
+                    g = math.gcd(n, g)
+        else:
+            # Partial final chunk covering [min_p, B]
+            g = math.gcd(n, chunk_prod)
+            if g > 1:
+                for q in chunk_primes:
+                    if q > B:
+                        break
+                    if g % q == 0:
+                        n //= q
+                        while n % q == 0:
+                            n //= q
+                        if n <= B:
+                            return True
+            return False
+    if B <= 65536:
+        return False
+    if n < _DET_MR_LIMIT:
+        return _check_smooth_65k(n, B, known_composite=not stripped_65k)
+    return smooth_factors(n, B)[-1] <= B
 
 
 # ---------------------------------------------------------------------------
@@ -387,6 +885,8 @@ def smoothness_table(all_rows: list[Row], bucket_size: int = 512) -> None:
         # then test smoothness against the corresponding bound.
         counter = 0
         tested = 0
+        batch_ns: list[int] = []
+        batch_bs: list[int] = []
         for _ in range(10000):
             p_bits = 64
             p = rng.randrange(1 << (p_bits - 1), 1 << p_bits) | 1
@@ -396,9 +896,14 @@ def smoothness_table(all_rows: list[Row], bucket_size: int = 512) -> None:
             if n <= 4:
                 continue
             B = max(2, round(int(p) ** (1.0 / u)))
-            if is_B_smooth(n, B):
-                counter += 1
             tested += 1
+            if NATIVE is not None and n <= U64_MAX and B <= U64_MAX:
+                batch_ns.append(n)
+                batch_bs.append(B)
+            elif is_B_smooth(n, B):
+                counter += 1
+        if batch_ns and NATIVE is not None:
+            counter += sum(NATIVE.is_b_smooth_batch_u64(batch_ns, batch_bs))
         meas = counter / max(1, tested)
         rho_ref = rho_log_integral(u)
         cells.append(f"{meas:6.3f}  vs  {rho_ref:.2e}")

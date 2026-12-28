@@ -1,3 +1,11 @@
 __pycache__/
+.pytest_cache/
 *.log
 .DS_Store
+/target/
+/.rust-cache/
+*.dylib
+*.so
+*.dll
+matched.csv
+controls.csv
