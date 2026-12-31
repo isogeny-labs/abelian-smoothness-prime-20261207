@@ -1,0 +1,26 @@
+[package]
+name = "abelian-smoothness-prime"
+version = "0.1.0"
+edition = "2021"
+description = "Native std-only Rust smoothness, CM norm, Lucas N+1 certificate, Pohlig-Hellman, and torus/Semaev arithmetic kernel"
+
+[lib]
+name = "abelian_smoothness_prime"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "abelian-smoothness-prime"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+debug = false
+
+[profile.dev]
+debug = 0
+
+[profile.test]
+debug = 0

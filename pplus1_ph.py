@@ -8,6 +8,8 @@ components.  The planted secret is recovered by projection, BSGS, and CRT.
 
 import math
 
+from _native_accel import BIG_MAX, NATIVE, U64_MAX
+
 
 P218 = 2**218 - 257
 ORDER218 = P218 + 1
@@ -37,14 +39,77 @@ def add(P, Q, p, a=1):
     return x3, (slope * (x1 - x3) - y1) % p
 
 
+def _jac_double_py(P, p, a):
+    if P is None:
+        return None
+    X1, Y1, Z1 = P
+    if Y1 == 0:
+        return None
+    Y1_sq = (Y1 * Y1) % p
+    S = (4 * X1 * Y1_sq) % p
+    Z1_sq = (Z1 * Z1) % p
+    M = (3 * X1 * X1 + a * Z1_sq * Z1_sq) % p
+    X3 = (M * M - 2 * S) % p
+    Y3 = (M * (S - X3) - 8 * Y1_sq * Y1_sq) % p
+    Z3 = (2 * Y1 * Z1) % p
+    return (X3, Y3, Z3)
+
+
+def _jac_add_py(P, Q, p, a):
+    if P is None:
+        return Q
+    if Q is None:
+        return P
+    X1, Y1, Z1 = P
+    X2, Y2, Z2 = Q
+    Z1_sq = (Z1 * Z1) % p
+    Z2_sq = (Z2 * Z2) % p
+    U1 = (X1 * Z2_sq) % p
+    U2 = (X2 * Z1_sq) % p
+    S1 = (Y1 * Z2 * Z2_sq) % p
+    S2 = (Y2 * Z1 * Z1_sq) % p
+    if U1 == U2:
+        if S1 == S2:
+            return _jac_double_py(P, p, a)
+        return None
+    H = (U2 - U1) % p
+    two_H = (2 * H) % p
+    I = (two_H * two_H) % p
+    J = (H * I) % p
+    r = (2 * (S2 - S1)) % p
+    V = (U1 * I) % p
+    X3 = (r * r - J - 2 * V) % p
+    Y3 = (r * (V - X3) - 2 * S1 * J) % p
+    Z3 = (((Z1 + Z2) * (Z1 + Z2) - Z1_sq - Z2_sq) * H) % p
+    return (X3, Y3, Z3)
+
+
+def _jac_to_affine_py(P, p):
+    if P is None:
+        return None
+    X, Y, Z = P
+    zi = pow(Z, -1, p)
+    zi2 = (zi * zi) % p
+    return ((X * zi2) % p, (Y * zi2 * zi) % p)
+
+
 def multiply(k, P, p, a=1):
-    result = None
+    if P is None or k == 0:
+        return None
+    if k < 0:
+        P = (P[0], (-P[1]) % p)
+        k = -k
+    if NATIVE is not None and (p & 1) and p <= BIG_MAX and k <= BIG_MAX:
+        return NATIVE.ec_mul_big(k, P, p, a)
+    cur = (P[0] % p, P[1] % p, 1)
+    acc = None
     while k:
         if k & 1:
-            result = add(result, P, p, a)
-        P = add(P, P, p, a)
+            acc = _jac_add_py(acc, cur, p, a)
         k >>= 1
-    return result
+        if k:
+            cur = _jac_double_py(cur, p, a)
+    return _jac_to_affine_py(acc, p)
 
 
 def curve_point(x, p, a=1, b=0):
@@ -55,6 +120,16 @@ def curve_point(x, p, a=1, b=0):
 
 
 def point_order(P, group_order, factors, p):
+    if P is None:
+        return 1
+    if (
+        NATIVE is not None
+        and (p & 1)
+        and p <= BIG_MAX
+        and all(q**e <= U64_MAX for q, e in factors.items())
+    ):
+        if NATIVE.ec_has_full_order_big(P, list(factors.items()), p, 1):
+            return group_order
     order = group_order
     for q, exponent in factors.items():
         for _ in range(exponent):
@@ -67,6 +142,13 @@ def point_order(P, group_order, factors, p):
 
 def bsgs(P, Q, order, p):
     """Solve Q=[x]P for 0 <= x < order."""
+    if (
+        NATIVE is not None
+        and (p & 1)
+        and p <= BIG_MAX
+        and 0 < order <= U64_MAX
+    ):
+        return NATIVE.ec_bsgs_big(P, Q, order, p, 1)
     m = math.isqrt(order) + 1
     baby = {}
     current = None
@@ -86,16 +168,28 @@ def bsgs(P, Q, order, p):
 
 
 def pohlig_hellman(G, Q, group_order, factors, p):
-    residues = []
-    baby_slots = 0
-    for q, exponent in factors.items():
-        modulus = q**exponent
-        cofactor = group_order // modulus
-        projected_G = multiply(cofactor, G, p)
-        projected_Q = multiply(cofactor, Q, p)
-        residue = bsgs(projected_G, projected_Q, modulus, p)
-        residues.append((residue, modulus))
-        baby_slots += math.isqrt(modulus) + 1
+    items = list(factors.items())
+    moduli = [q**exponent for q, exponent in items]
+    if (
+        NATIVE is not None
+        and G is not None
+        and Q is not None
+        and (p & 1)
+        and p <= BIG_MAX
+        and all(m <= U64_MAX for m in moduli)
+    ):
+        res_vals, baby_slots = NATIVE.ec_pohlig_hellman_residues_big(G, Q, moduli, p, 1)
+        residues = list(zip(res_vals, moduli))
+    else:
+        residues = []
+        baby_slots = 0
+        for modulus in moduli:
+            cofactor = group_order // modulus
+            projected_G = multiply(cofactor, G, p)
+            projected_Q = multiply(cofactor, Q, p)
+            residue = bsgs(projected_G, projected_Q, modulus, p)
+            residues.append((residue, modulus))
+            baby_slots += math.isqrt(modulus) + 1
 
     x = 0
     modulus = 1

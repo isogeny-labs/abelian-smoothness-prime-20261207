@@ -54,3 +54,162 @@ EXPECTED_LOG_WORK = {
     (444, 17): 25.7507,
     (475, 129): 36.0956,
 }
+
+
+import math
+
+from _native_accel import BIG_MAX, NATIVE
+
+
+def lucas_v_mod(P: int, k: int, n: int) -> int:
+    """Compute Lucas V_k(P, 1) mod n via binary Montgomery ladder in O(log k) mulmods."""
+    if k < 0:
+        raise ValueError("k must be non-negative")
+    if k == 0:
+        return 2 % n
+    P %= n
+    if k == 1:
+        return P
+    if NATIVE is not None and (n & 1) and 1 < n <= BIG_MAX and k <= BIG_MAX:
+        return NATIVE.lucas_v_mod_big(P, k, n)
+    v0 = P
+    v1 = (P * P - 2) % n
+    for bit in range(k.bit_length() - 2, -1, -1):
+        if (k >> bit) & 1:
+            v0 = (v0 * v1 - P) % n
+            v1 = (v1 * v1 - 2) % n
+        else:
+            v1 = (v0 * v1 - P) % n
+            v0 = (v0 * v0 - 2) % n
+    return v0
+
+
+def _jacobi_odd(a: int, n: int) -> int:
+    a %= n
+    res = 1
+    while a:
+        if not (a & 1):
+            tz = (a & -a).bit_length() - 1
+            a >>= tz
+            if (tz & 1) and ((n & 7) in (3, 5)):
+                res = -res
+        a, n = n, a
+        if (a & 3) == 3 and (n & 3) == 3:
+            res = -res
+        a %= n
+    return res if n == 1 else 0
+
+
+def _lucas_cofactor_tree(seed: int, items: list[tuple[int, int, int]], p: int, out: list[int]) -> None:
+    """Evaluate V_{(p+1)/q_i^{e_i}}(seed, 1) mod p at all leaves via composition tree."""
+    m = len(items)
+    if m == 1:
+        out.append(seed)
+        return
+    mid = m >> 1
+    left = items[:mid]
+    right = items[mid:]
+    prod_left = 1
+    for _, _, qe in left:
+        prod_left *= qe
+    prod_right = 1
+    for _, _, qe in right:
+        prod_right *= qe
+    _lucas_cofactor_tree(lucas_v_mod(seed, prod_right, p), left, p, out)
+    _lucas_cofactor_tree(lucas_v_mod(seed, prod_left, p), right, p, out)
+
+
+def verify_pplus1_lucas_certificate(
+    p: int, factors: dict[int, int] | list[tuple[int, int]]
+) -> bool:
+    """Deterministic Brillhart-Lehmer-Selfridge (N+1) Lucas primality proof for p.
+
+    Requires the complete prime factorization of p + 1. Uses a fixed quadratic
+    discriminant D0 with (D0/p) = -1 and Cayley-parametrized norm-1 torus traces
+    P_c = 2*(c^2 + D0)/(c^2 - D0) mod p (all sharing squarefree discriminant D0)
+    together with a Lucas-V composition remainder tree and batched cofactor GCD.
+    """
+    if p < 2:
+        return False
+    if p in (2, 3):
+        return True
+    if not (p & 1):
+        return False
+    items_raw = list(factors.items()) if isinstance(factors, dict) else list(factors)
+    if not items_raw:
+        return False
+    if (
+        NATIVE is not None
+        and p <= BIG_MAX
+        and (p + 1) <= BIG_MAX
+        and all(0 <= q <= BIG_MAX and 0 <= e < (1 << 32) for q, e in items_raw)
+    ):
+        return NATIVE.verify_pplus1_lucas_big(p, items_raw)
+    items: list[tuple[int, int, int]] = []
+    product = 1
+    for q, e in items_raw:
+        if q < 2 or e < 1:
+            return False
+        qe = q**e
+        items.append((q, e, qe))
+        product *= qe
+    if product != p + 1:
+        return False
+
+    # Choose fixed D0 = P0^2 - 4 with Jacobi(D0, p) == -1.
+    P0 = 3
+    while True:
+        D0 = P0 * P0 - 4
+        j = _jacobi_odd(D0, p)
+        if j == -1:
+            break
+        if j == 0 and math.gcd(D0, p) < p:
+            return False
+        P0 += 1
+
+    base_seeds: list[int] = []
+    _lucas_cofactor_tree(P0, items, p, base_seeds)
+    # Check V_{p+1}(P0, 1) == 2 mod p via leaf 0 and collect cofactor witnesses W_i = V_{(p+1)/q_i}.
+    uncertified: list[int] = []
+    acc = 1
+    for idx, ((q, e, _qe), s_val) in enumerate(zip(items, base_seeds)):
+        w = lucas_v_mod(s_val, q ** (e - 1), p) if e > 1 else s_val
+        if idx == 0:
+            if lucas_v_mod(w, q, p) != 2:
+                return False
+        diff = (w - 2) % p
+        if diff == 0:
+            uncertified.append(q)
+        else:
+            acc = (acc * diff) % p
+    if math.gcd(acc, p) != 1:
+        return False
+    if not uncertified:
+        return True
+
+    # Certify any remaining prime divisors q | (p+1) inside the SAME torus T_2(F_p, D0)
+    # via Cayley trace P_c = 2*(c^2 + D0) * (c^2 - D0)^{-1} mod p (discriminant = square * D0).
+    for q in uncertified:
+        cof = (p + 1) // q
+        certified_q = False
+        for c in range(2, 256):
+            c2 = c * c
+            denom = (c2 - D0) % p
+            if denom == 0 or (c % p) == 0:
+                continue
+            g_d = math.gcd(denom, p)
+            if g_d != 1:
+                return False
+            Pc = (2 * (c2 + D0) * pow(denom, -1, p)) % p
+            w = lucas_v_mod(Pc, cof, p)
+            if lucas_v_mod(w, q, p) != 2:
+                return False
+            diff = (w - 2) % p
+            if diff != 0:
+                if math.gcd(diff, p) != 1:
+                    return False
+                certified_q = True
+                break
+        if not certified_q:
+            return False
+    return True
